@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% block title %}交割推算不一致 · 退款日报核查{% endblock %}
+{% block content %}
+<section class="panel">
+  <h2>交割推算不一致，新期初未启用</h2>
+  <div class="verdict bad">
+    ⛔ 表一（{{ file_a }}，截至第 {{ seq_a }} 批）与表二（{{ file_b }}，截至第 {{ seq_b }} 批）
+    分别扣掉截至各批的已入账变动后，推回的期初在 <strong>{{ mismatch_total }}</strong> 个门店上不一致。
+    <p>
+      已继续使用原期初{% if opening %}（版本 #{{ opening.id }}，交割批号 {{ opening.seq_a }} → {{ opening.seq_b }}）{% else %}（零期初，未采用交割表）{% endif %}；
+      请核对两份文件后重新上传。推算期间补账与核查不受影响。
+    </p>
+  </div>
+  <table class="grid">
+    <thead>
+      <tr>
+        <th>门店</th>
+        <th class="num">表一推算期初（分，截至第 {{ seq_a }} 批）</th>
+        <th class="num">表二推算期初（分，截至第 {{ seq_b }} 批）</th>
+        <th class="num">差值（分）</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for m in mismatches %}
+      <tr>
+        <td>{{ m.store }}</td>
+        <td class="num">{{ m.opening_a }}</td>
+        <td class="num">{{ m.opening_b }}</td>
+        <td class="num">{{ "%+d"|format(m.opening_b - m.opening_a) }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% if mismatch_total > mismatches|length %}
+  <p class="muted">仅列出前 {{ mismatches|length }} 条，共 {{ mismatch_total }} 个门店不一致。</p>
+  {% endif %}
+  <p><a href="{{ url_for('index') }}">← 返回批次台账</a></p>
+</section>
+{% endblock %}

@@ -137,21 +137,38 @@ def parse_report_csv(data: bytes) -> ParsedReport:
     return ParsedReport(pages=pages, row_count=row_count)
 
 
-def save_run(conn, *, watermark: int, filename: str, parsed: ParsedReport, result) -> int:
-    """Persist the audit result and its observations for later review."""
+def save_run(
+    conn, *, watermark: int, filename: str, parsed: ParsedReport, result, opening=None
+) -> int:
+    """Persist the audit result and its observations for later review.
+
+    ``opening`` is the handover Opening version in effect when the run
+    started (None = zero opening).  It is frozen into the stored JSON so the
+    exported file always records which opening version and handover batches
+    the conclusion was based on.
+    """
+    payload = result.to_dict()
+    payload["opening"] = {
+        "version": opening.id if opening else None,
+        "seq_a": opening.seq_a if opening else None,
+        "seq_b": opening.seq_b if opening else None,
+        "zero_opening": opening is None,
+    }
     conn.execute("BEGIN IMMEDIATE")
     try:
         cur = conn.execute(
             """
             INSERT INTO audit_runs(
-                created_at, watermark, source_filename, page_count, row_count,
-                full_export, earliest_break_page, earliest_break_reason,
-                same_batch_possible, same_batch_intervals, pages_json
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                created_at, watermark, opening_id, source_filename,
+                page_count, row_count, full_export, earliest_break_page,
+                earliest_break_reason, same_batch_possible,
+                same_batch_intervals, pages_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 utcnow(),
                 watermark,
+                opening.id if opening else None,
                 filename,
                 parsed.page_count,
                 parsed.row_count,
@@ -160,7 +177,7 @@ def save_run(conn, *, watermark: int, filename: str, parsed: ParsedReport, resul
                 result.break_reason,
                 1 if result.same_batch_possible else 0,
                 json.dumps([list(iv) for iv in result.same_batch_intervals]),
-                json.dumps(result.to_dict(), ensure_ascii=False),
+                json.dumps(payload, ensure_ascii=False),
             ),
         )
         run_id = int(cur.lastrowid)
@@ -184,13 +201,24 @@ def save_run(conn, *, watermark: int, filename: str, parsed: ParsedReport, resul
 
 
 def load_run(conn, run_id: int) -> dict | None:
-    row = conn.execute("SELECT * FROM audit_runs WHERE id = ?", (run_id,)).fetchone()
+    row = conn.execute(
+        """
+        SELECT r.*, o.seq_a AS opening_seq_a, o.seq_b AS opening_seq_b
+          FROM audit_runs r
+          LEFT JOIN openings o ON o.id = r.opening_id
+         WHERE r.id = ?
+        """,
+        (run_id,),
+    ).fetchone()
     if row is None:
         return None
     return {
         "id": int(row["id"]),
         "created_at": row["created_at"],
         "watermark": int(row["watermark"]),
+        "opening_id": None if row["opening_id"] is None else int(row["opening_id"]),
+        "opening_seq_a": row["opening_seq_a"],
+        "opening_seq_b": row["opening_seq_b"],
         "source_filename": row["source_filename"],
         "page_count": int(row["page_count"]),
         "row_count": int(row["row_count"]),

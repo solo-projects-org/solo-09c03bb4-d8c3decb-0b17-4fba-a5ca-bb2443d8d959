@@ -20,7 +20,7 @@ from flask import (
 )
 from werkzeug.exceptions import RequestEntityTooLarge
 
-from . import ledger, reports
+from . import handover, ledger, reports
 from .db import close_db, get_db, init_db
 from .reconcile import (
     AnalysisLimitError,
@@ -132,6 +132,8 @@ def create_app(config: dict | None = None) -> Flask:
             batches=ledger.list_batches(conn, limit=30),
             active=ledger.active_batch(conn),
             runs=reports.list_runs(conn, limit=10),
+            opening=handover.active_opening(conn),
+            posted=ledger.list_posted_batches(conn),
         )
 
     # ------------------------------------------------------------------ ledger
@@ -185,6 +187,66 @@ def create_app(config: dict | None = None) -> Flask:
             flash(f"批次 #{batch.id} 已标记失败；批号未消耗", "success")
         return redirect(url_for("index"))
 
+    # --------------------------------------------------------------- handover
+    @app.post("/handover")
+    def run_handover():
+        """核准新期初：两张旧账余额表推回期初，一致才启用新版本。"""
+        conn = get_db()
+        try:
+            seq_a, seq_b = handover.parse_handover_seqs(
+                conn, request.form.get("seq_a", ""), request.form.get("seq_b", "")
+            )
+            upload_a = request.files.get("table_a")
+            upload_b = request.files.get("table_b")
+            if upload_a is None or not upload_a.filename:
+                raise ValidationError("请上传先批号对应的全店累计净退款表")
+            if upload_b is None or not upload_b.filename:
+                raise ValidationError("请上传后批号对应的全店累计净退款表")
+            table_a = handover.parse_balance_csv(upload_a.read())
+            table_b = handover.parse_balance_csv(upload_b.read())
+            evaluation = handover.evaluate_handover(
+                conn, seq_a, seq_b, table_a, table_b
+            )
+        except ValidationError as exc:
+            flash(str(exc), "error")
+            return redirect(url_for("index"))
+        except LedgerIntegrityError as exc:
+            app.logger.error("ledger integrity error: %s", exc)
+            flash(f"账本一致性异常：{exc}", "error")
+            return redirect(url_for("index"))
+
+        if not evaluation.consistent:
+            # 推算不一致：列出门店与两边推算值，原期初继续有效。
+            app.logger.info(
+                "handover %s->%s rejected: %d mismatched stores",
+                seq_a, seq_b, len(evaluation.mismatches),
+            )
+            return render_template(
+                "handover_mismatch.html",
+                seq_a=seq_a,
+                seq_b=seq_b,
+                file_a=upload_a.filename[:200],
+                file_b=upload_b.filename[:200],
+                mismatches=evaluation.mismatches[: handover.MAX_MISMATCH_ROWS],
+                mismatch_total=len(evaluation.mismatches),
+                opening=handover.active_opening(conn),
+            )
+
+        try:
+            opening = handover.create_opening(
+                conn, seq_a, seq_b, evaluation.opening_a
+            )
+        except sqlite3.Error:
+            app.logger.exception("run_handover failed")
+            flash("数据库错误，新期初未启用", "error")
+            return redirect(url_for("index"))
+        flash(
+            f"两张交割表推算一致：期初版本 #{opening.id} 已启用"
+            f"（交割批号 {seq_a}→{seq_b}，非零门店 {len(opening.balances)} 个）",
+            "success",
+        )
+        return redirect(url_for("index"))
+
     # ------------------------------------------------------------------- audit
     @app.get("/audit")
     def audit_page():
@@ -193,13 +255,16 @@ def create_app(config: dict | None = None) -> Flask:
             "audit.html",
             watermark=ledger.posted_watermark(conn),
             active=ledger.active_batch(conn),
+            opening=handover.active_opening(conn),
         )
 
     @app.post("/audit")
     def run_audit():
         conn = get_db()
         upload = request.files.get("report")
+        # 核查快照：开始取数时固定水位与期初版本，之后的入账/交割不影响本次。
         watermark = ledger.posted_watermark(conn)
+        opening = handover.active_opening(conn)
         try:
             if upload is None or not upload.filename:
                 raise ValidationError("请选择日报 CSV 文件")
@@ -208,6 +273,7 @@ def create_app(config: dict | None = None) -> Flask:
                 conn,
                 parsed.pages,
                 watermark,
+                opening=opening.balances_dict if opening else None,
                 max_batches=app.config["MAX_BATCHES_SCANNED"],
             )
             run_id = reports.save_run(
@@ -216,6 +282,7 @@ def create_app(config: dict | None = None) -> Flask:
                 filename=upload.filename[:200],
                 parsed=parsed,
                 result=result,
+                opening=opening,
             )
         except ValidationError as exc:
             flash(str(exc), "error")
@@ -259,6 +326,7 @@ def create_app(config: dict | None = None) -> Flask:
             run=run,
             observations=by_page,
             current_watermark=ledger.posted_watermark(conn),
+            current_opening=handover.active_opening(conn),
             active=ledger.active_batch(conn),
         )
 

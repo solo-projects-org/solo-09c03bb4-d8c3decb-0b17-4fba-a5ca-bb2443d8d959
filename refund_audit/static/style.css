@@ -80,6 +80,10 @@ input[type="text"], input[type="file"] {
   padding: 8px 10px; border: 1px solid var(--line); border-radius: 7px;
   font: inherit; min-width: 220px;
 }
+select {
+  padding: 8px 10px; border: 1px solid var(--line); border-radius: 7px;
+  font: inherit; background: #fff; min-width: 220px;
+}
 table.grid input[type="text"] { min-width: 0; width: 100%; }
 
 button, .button-link {

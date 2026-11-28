@@ -16,6 +16,12 @@
       {% if active %}#{{ active.id }}{% else %}无{% endif %}
     </strong>
   </div>
+  <div class="card">
+    <span class="label">当前期初</span>
+    <strong class="value">
+      {% if opening %}版本 #{{ opening.id }}{% else %}零期初{% endif %}
+    </strong>
+  </div>
 </section>
 
 {% if active %}
@@ -103,6 +109,80 @@
   </table>
   {% else %}
   <p class="muted">尚无批次。第 0 批为期初，所有门店净退款为 0 分。</p>
+  {% endif %}
+</section>
+
+<section class="panel">
+  <h2>换账交割（核准新期初）</h2>
+  {% if opening %}
+  <p>
+    当前期初：<strong>版本 #{{ opening.id }}</strong>（交割批号 {{ opening.seq_a }} → {{ opening.seq_b }}，
+    {{ opening.created_at }} 启用，非零门店 {{ opening.balances|length }} 个）。
+    再次交割并推算一致后会启用新版本；旧版本保留，历史核查仍按原版本查看。
+  </p>
+  {% if opening.balances %}
+  <details>
+    <summary>查看期初明细（{{ opening.balances|length }} 个门店）</summary>
+    <table class="grid compact">
+      <thead><tr><th>门店</th><th>期初净退款（分）</th><th>金额（元）</th></tr></thead>
+      <tbody>
+        {% for store, amount in opening.balances %}
+        <tr>
+          <td>{{ store }}</td>
+          <td class="num">{{ amount }}</td>
+          <td class="num">{{ amount|cents }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </details>
+  {% else %}
+  <p class="muted">该版本没有非零门店，效果等同零期初。</p>
+  {% endif %}
+  {% else %}
+  <p>当前期初：<strong>零期初</strong>（未采用交割表，所有门店期初净退款为 0 分）。</p>
+  {% endif %}
+
+  {% if posted|length >= 2 %}
+  <form method="post" action="{{ url_for('run_handover') }}" enctype="multipart/form-data">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <div class="field-row">
+      <div class="field">
+        <label for="seq_a">先批号（表一截至）</label>
+        <select id="seq_a" name="seq_a">
+          {% for b in posted %}
+          <option value="{{ b.seq }}" {% if loop.first %}selected{% endif %}>第 {{ b.seq }} 批（#{{ b.id }}{% if b.biz_date %} · {{ b.biz_date }}{% endif %}）</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="field grow">
+        <label for="table_a">表一：全店累计净退款 CSV</label>
+        <input type="file" id="table_a" name="table_a" accept=".csv,text/csv" required>
+      </div>
+    </div>
+    <div class="field-row">
+      <div class="field">
+        <label for="seq_b">后批号（表二截至）</label>
+        <select id="seq_b" name="seq_b">
+          {% for b in posted %}
+          <option value="{{ b.seq }}" {% if loop.last %}selected{% endif %}>第 {{ b.seq }} 批（#{{ b.id }}{% if b.biz_date %} · {{ b.biz_date }}{% endif %}）</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="field grow">
+        <label for="table_b">表二：全店累计净退款 CSV</label>
+        <input type="file" id="table_b" name="table_b" accept=".csv,text/csv" required>
+      </div>
+    </div>
+    <p class="hint">
+      每店一行（门店、累计净退款整数分）；未列出的门店在对应批次视为零。
+      两张表分别扣掉截至各自批号的已入账变动、逐店推回期初，完全一致才启用新期初；
+      不一致会列出差异门店与两边推算值，原期初不变。推算期间补账与核查照常进行。
+    </p>
+    <button type="submit">推算并核准新期初</button>
+  </form>
+  {% else %}
+  <p class="muted">至少需要两个已入账批次才能交割（当前已入账 {{ posted|length }} 个）。</p>
   {% endif %}
 </section>
 

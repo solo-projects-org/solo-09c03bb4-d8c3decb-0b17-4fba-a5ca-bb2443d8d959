@@ -2,7 +2,9 @@
 
 Core rules
 ----------
-* Batch 0 is the implicit opening state: every store has a net refund of 0.
+* Batch 0 is the opening state.  By default every store opens at 0; once a
+  handover approves an opening version (see ``handover.py``), batch 0 stands
+  for that version's per-store opening balances instead.
 * A posted batch *k* appends per-store deltas.  The balance after batch *k*
   is what a report page exported at that moment would show.
 * Every store on one page must match the same batch's balances.
@@ -14,7 +16,7 @@ Core rules
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Iterable, Sequence
+from typing import Iterable, Mapping, Sequence
 
 Interval = tuple[int, int]
 
@@ -161,13 +163,15 @@ def analyze(
     pages: Sequence[PageObservation],
     watermark: int,
     *,
+    opening: Mapping[str, int] | None = None,
     max_batches: int = 2000,
 ) -> AuditAnalysis:
     """Find which batch numbers can explain a complete multi-page export.
 
     A page matches batch ``k`` when every (store, amount) on the page equals
     the cumulative posted balance for that store after batches 1..k.  Batch 0
-    is the all-zero opening state.
+    is the opening state: ``opening`` (the active handover version's balances)
+    or all zeros when no handover version was in effect.
     """
     if not pages:
         raise ValueError("至少需要一页数据才能核查")
@@ -183,6 +187,7 @@ def analyze(
             seen.add(store)
 
     stores = {store for page in pages for store, _ in page.rows}
+    opening = opening or {}
     deltas_by_seq = _load_deltas(conn, watermark, stores, max_batches)
 
     # Inverted index: store -> [(page index, expected amount)].  A page matches
@@ -194,10 +199,15 @@ def analyze(
         for store, amount in page.rows:
             store_pages.setdefault(store, []).append((index, amount))
 
-    balances: dict[str, int] = {store: 0 for store in stores}
+    # Batch 0 balances come from the opening version (all zero without one).
+    balances: dict[str, int] = {
+        store: int(opening.get(store, 0)) for store in stores
+    }
     match_count = [0] * len(pages)
     for index, page in enumerate(pages):
-        match_count[index] = sum(1 for _, amount in page.rows if amount == 0)
+        match_count[index] = sum(
+            1 for store, amount in page.rows if amount == balances[store]
+        )
     matching = {
         index for index, page in enumerate(pages)
         if match_count[index] == len(page.rows)
@@ -205,7 +215,7 @@ def analyze(
 
     candidates: list[list[int]] = [[] for _ in pages]
     for index in matching:
-        candidates[index].append(0)  # batch 0: all-zero opening state
+        candidates[index].append(0)  # batch 0: the opening state
 
     for seq in range(1, watermark + 1):
         dirty: set[int] = set()

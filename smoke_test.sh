@@ -90,4 +90,40 @@ curl -sS -c "$JAR" -b "$JAR" -o "$TMP/run.json" "$BASE/audit/1/export.json"
 python3 -c "import json,sys; d=json.load(open('$TMP/run.json')); assert d['full_export'] is True" \
   && pass "json export" || fail "json export"
 
+# Run 1 predates any handover: JSON marks it as zero-opening.
+python3 -c "import json; d=json.load(open('$TMP/run.json')); o=d['opening']; assert o['zero_opening'] is True and o['version'] is None" \
+  && pass "pre-handover run marked zero opening" || fail "zero opening marker"
+
+# ---------------------------------------------------------------- handover
+# A staged batch (#3, S009) is still 补账中: derivation must ignore it and the
+# handover must not disturb supplementary entry or audits.
+
+# Mismatched pair: rejected, discrepancy listed, original (zero) opening kept.
+curl -sS -c "$JAR" -b "$JAR" -o "$TMP/mismatch.html" "$BASE/handover" \
+  -F "csrf_token=$T" -F "seq_a=1" -F "seq_b=2" \
+  -F "table_a=@$ROOT/sample_data/handover_first.csv" \
+  -F "table_b=@$ROOT/sample_data/handover_mismatch.csv"
+grep -q "推算不一致" "$TMP/mismatch.html" && grep -q "S003" "$TMP/mismatch.html" \
+  && grep -q "零期初" "$TMP/mismatch.html" \
+  && pass "handover mismatch listed, opening unchanged" || fail "handover mismatch"
+
+# Consistent pair: opening version #1 approved and enabled.
+curl -sS -c "$JAR" -b "$JAR" -L -o "$TMP/handover.html" "$BASE/handover" \
+  -F "csrf_token=$T" -F "seq_a=1" -F "seq_b=2" \
+  -F "table_a=@$ROOT/sample_data/handover_first.csv" \
+  -F "table_b=@$ROOT/sample_data/handover_second.csv"
+grep -q "期初版本 #1 已启用" "$TMP/handover.html" && pass "handover approved" \
+  || fail "handover approve"
+
+# Audit against the new opening: page shows batch-2 balances incl. opening.
+curl -sS -c "$JAR" -b "$JAR" -L -o "$TMP/opened.html" "$BASE/audit" \
+  -F "csrf_token=$T" -F "report=@$ROOT/sample_data/report_after_handover.csv"
+grep -q "可以拼出完整导出" "$TMP/opened.html" && grep -q "交割批号 1 → 2" "$TMP/opened.html" \
+  && pass "audit uses approved opening" || fail "audit with opening"
+
+# That run's JSON notes the opening version and both handover batches.
+curl -sS -c "$JAR" -b "$JAR" -o "$TMP/run4.json" "$BASE/audit/4/export.json"
+python3 -c "import json; d=json.load(open('$TMP/run4.json')); o=d['opening']; assert o['version']==1 and o['seq_a']==1 and o['seq_b']==2 and o['zero_opening'] is False" \
+  && pass "json notes opening version and handover batches" || fail "json opening"
+
 echo "all smoke checks passed"

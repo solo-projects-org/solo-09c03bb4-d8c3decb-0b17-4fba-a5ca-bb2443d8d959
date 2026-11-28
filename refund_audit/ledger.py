@@ -117,6 +117,14 @@ def active_batch(conn) -> Batch | None:
     return None if row is None else get_batch(conn, int(row["id"]))
 
 
+def list_posted_batches(conn) -> list[Batch]:
+    """All posted batches in batch-number order (for handover pickers)."""
+    rows = conn.execute(
+        "SELECT * FROM batches WHERE status = 'posted' ORDER BY seq"
+    ).fetchall()
+    return [_row_to_batch(row) for row in rows]
+
+
 def normalize_deltas(raw_rows) -> list[tuple[str, int]]:
     """Validate and de-duplicate user supplied store/delta rows."""
     if not raw_rows:

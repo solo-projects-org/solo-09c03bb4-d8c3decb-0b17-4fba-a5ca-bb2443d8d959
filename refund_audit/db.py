@@ -2,7 +2,9 @@
 
 The ledger is append-only: a posted batch stores only the per-store deltas it
 introduced.  No table stores a per-batch copy of the whole ledger.  Cumulative
-balances are derived with SQL/Python whenever they are needed.
+balances are derived with SQL/Python whenever they are needed.  The only
+stored snapshot is the approved opening version (``openings`` /
+``opening_balances``): one per handover, shared by all later audits.
 """
 
 from __future__ import annotations
@@ -43,6 +45,7 @@ CREATE TABLE IF NOT EXISTS audit_runs (
     id                   INTEGER PRIMARY KEY AUTOINCREMENT,
     created_at           TEXT NOT NULL,
     watermark            INTEGER NOT NULL,
+    opening_id           INTEGER REFERENCES openings(id),  -- NULL = 零期初（未采用交割表）
     source_filename      TEXT NOT NULL,
     page_count           INTEGER NOT NULL,
     row_count            INTEGER NOT NULL,
@@ -64,6 +67,24 @@ CREATE TABLE IF NOT EXISTS audit_observations (
 
 CREATE INDEX IF NOT EXISTS ix_audit_observations_run
     ON audit_observations(run_id, page_no);
+
+-- 换账交割核准的期初版本。版本不可变；最新一条即当前启用版本，
+-- 旧版本保留给历史核查按原记录查看。
+CREATE TABLE IF NOT EXISTS openings (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at   TEXT NOT NULL,
+    seq_a        INTEGER NOT NULL,     -- 先（较早）交割批号
+    seq_b        INTEGER NOT NULL,     -- 后（较晚）交割批号
+    store_count  INTEGER NOT NULL,     -- 非零期初门店数
+    total_cents  INTEGER NOT NULL      -- 非零期初合计（展示用）
+);
+
+CREATE TABLE IF NOT EXISTS opening_balances (
+    opening_id   INTEGER NOT NULL REFERENCES openings(id) ON DELETE CASCADE,
+    store_code   TEXT NOT NULL,
+    amount_cents INTEGER NOT NULL,     -- 只存非零门店；未列的门店期初为零
+    PRIMARY KEY (opening_id, store_code)
+);
 """
 
 
@@ -102,10 +123,18 @@ def _migrate(conn: sqlite3.Connection) -> None:
     Gunicorn workers each call ``init_db`` on boot, so another worker may win
     the ALTER race; a duplicate-column error is harmless in that case.
     """
-    columns = {row["name"] for row in conn.execute("PRAGMA table_info(batches)")}
-    if "biz_date" not in columns:  # pragma: no cover - only for old databases
-        try:
-            conn.execute("ALTER TABLE batches ADD COLUMN biz_date TEXT")
-        except sqlite3.OperationalError as exc:
-            if "duplicate column" not in str(exc).lower():
-                raise
+    _add_column_if_missing(conn, "batches", "biz_date", "TEXT")
+    _add_column_if_missing(conn, "audit_runs", "opening_id", "INTEGER")
+
+
+def _add_column_if_missing(
+    conn: sqlite3.Connection, table: str, column: str, ddl: str
+) -> None:
+    columns = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
+    if column in columns:
+        return
+    try:  # pragma: no cover - only for databases created by older releases
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
+    except sqlite3.OperationalError as exc:
+        if "duplicate column" not in str(exc).lower():
+            raise

@@ -9,6 +9,13 @@
   <dl class="meta">
     <div><dt>核查时间</dt><dd>{{ run.created_at }}</dd></div>
     <div><dt>核查水位</dt><dd>已入账第 0–{{ run.watermark }} 批</dd></div>
+    <div><dt>期初版本</dt><dd>
+      {% if run.opening_id %}
+        #{{ run.opening_id }}（交割批号 {{ run.opening_seq_a }} → {{ run.opening_seq_b }}）
+      {% else %}
+        零期初（未采用交割表）
+      {% endif %}
+    </dd></div>
     <div><dt>页数 / 行数</dt><dd>{{ run.page_count }} 页 / {{ run.row_count }} 行</dd></div>
     <div><dt>整表同批</dt><dd>
       {% if run.same_batch_possible %}
@@ -35,10 +42,11 @@
       本次结论仅基于已入账第 0–{{ run.watermark }} 批。
     </div>
   {% endif %}
-  {% if run.watermark != current_watermark %}
+  {% if run.watermark != current_watermark or run.opening_id != (current_opening.id if current_opening else none) %}
     <div class="notice">
-      本核查基于第 0–{{ run.watermark }} 批的历史快照；当前已入账水位已变为 0–{{ current_watermark }}。
-      结论不会自动更新，如需重查请重新上传。
+      本核查基于历史快照：期初{% if run.opening_id %}版本 #{{ run.opening_id }}{% else %}零期初{% endif %}、
+      已入账第 0–{{ run.watermark }} 批；当前已变为期初{% if current_opening %}版本 #{{ current_opening.id }}{% else %}零期初{% endif %}、
+      第 0–{{ current_watermark }} 批。结论不会自动更新，如需重查请重新上传。
     </div>
   {% endif %}
 </section>
